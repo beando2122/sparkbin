@@ -3,7 +3,7 @@ import { AIRequestError } from './client';
 import { parseExtractedIdeas } from './parser';
 import { AUDIO_TRANSCRIBE_PROMPT, GEMINI_RESPONSE_SCHEMA, ORGANIZE_SYSTEM_PROMPT } from './prompts';
 
-export const GEMINI_MODEL = 'gemini-2.5-flash';
+export const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_BASE_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
 
 function extractGeminiText(data: unknown): string {

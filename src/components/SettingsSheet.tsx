@@ -173,7 +173,7 @@ export function SettingsSheet({
                 setTestState(null);
               }}
             >
-              <option value="gemini">Google Gemini (gemini-2.5-flash)</option>
+              <option value="gemini">Google Gemini (gemini-3.5-flash-lite)</option>
               <option value="openai">OpenAI (gpt-4o-mini + Whisper)</option>
               <option value="demo">Demo Mode (local sample organizer)</option>
             </select>
