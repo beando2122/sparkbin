@@ -42,10 +42,12 @@ export function IdeaCard({
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    setDraftTitle(card.title);
-    setDraftSummary(card.summary);
-    setDraftSteps(card.firstSteps.map((s) => s.text));
-  }, [card]);
+    if (!isEditing) {
+      setDraftTitle(card.title);
+      setDraftSummary(card.summary);
+      setDraftSteps(card.firstSteps.map((s) => s.text));
+    }
+  }, [card, isEditing]);
 
   useEffect(() => {
     return () => {

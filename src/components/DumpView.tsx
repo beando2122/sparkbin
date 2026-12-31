@@ -1,12 +1,27 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Mic, Send, Square, X } from 'lucide-react';
 import type { StagedAudioClip } from '../sync/syncDump';
 import { useVoiceCapture } from '../voice/useVoiceCapture';
 
+const DRAFT_STORAGE_KEY = 'sparkbin.draftText.v1';
+
 export interface DumpViewProps {
+  hidden?: boolean;
   isSyncing: boolean;
   providerLabel: string;
-  onSyncDump: (input: { rawText: string; audioClips: StagedAudioClip[] }) => Promise<void>;
+  onSyncDump: (input: {
+    rawText: string;
+    audioClips: StagedAudioClip[];
+    onLocalSaved: () => void;
+  }) => Promise<void>;
+}
+
+function loadDraftText(): string {
+  try {
+    return localStorage.getItem(DRAFT_STORAGE_KEY) ?? '';
+  } catch {
+    return '';
+  }
 }
 
 function formatDuration(ms: number): string {
@@ -16,9 +31,21 @@ function formatDuration(ms: number): string {
   return `${min}:${String(sec).padStart(2, '0')}`;
 }
 
-export function DumpView({ isSyncing, providerLabel, onSyncDump }: DumpViewProps) {
-  const [text, setText] = useState('');
+export function DumpView({ hidden = false, isSyncing, providerLabel, onSyncDump }: DumpViewProps) {
+  const [text, setText] = useState<string>(() => loadDraftText());
   const [clips, setClips] = useState<StagedAudioClip[]>([]);
+
+  useEffect(() => {
+    try {
+      if (text) {
+        localStorage.setItem(DRAFT_STORAGE_KEY, text);
+      } else {
+        localStorage.removeItem(DRAFT_STORAGE_KEY);
+      }
+    } catch {
+      // ignore localStorage quota errors
+    }
+  }, [text]);
 
   const voice = useVoiceCapture({
     text,
@@ -35,13 +62,23 @@ export function DumpView({ isSyncing, providerLabel, onSyncDump }: DumpViewProps
     if (!canSync) return;
     const payloadText = text;
     const payloadClips = clips;
-    setText('');
-    setClips([]);
-    await onSyncDump({ rawText: payloadText, audioClips: payloadClips });
+    await onSyncDump({
+      rawText: payloadText,
+      audioClips: payloadClips,
+      onLocalSaved: () => {
+        setText('');
+        setClips([]);
+        try {
+          localStorage.removeItem(DRAFT_STORAGE_KEY);
+        } catch {
+          // ignore
+        }
+      },
+    });
   };
 
   return (
-    <section className="view-section dump-view" aria-label="Brain Dump">
+    <section className="view-section dump-view" aria-label="Brain Dump" hidden={hidden}>
       <header className="view-header">
         <h2>Let it out</h2>
         <p className="view-subtitle">

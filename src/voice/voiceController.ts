@@ -86,12 +86,15 @@ export function createVoiceController(deps: VoiceControllerDeps) {
   };
 
   let recognition: SpeechRecognitionLike | null = null;
+  let recognitionStopTimer: ReturnType<typeof setTimeout> | null = null;
   let mediaRecorder: MediaRecorder | null = null;
   let mediaStream: MediaStream | null = null;
   let audioChunks: Blob[] = [];
   let recordingStartMs = 0;
   let tickTimer: ReturnType<typeof setInterval> | null = null;
   let capTimer: ReturnType<typeof setTimeout> | null = null;
+  let starting = false;
+  let cancelledDuringStart = false;
   let disposed = false;
 
   const emit = (patch: Partial<VoiceSnapshot>) => {
@@ -108,6 +111,10 @@ export function createVoiceController(deps: VoiceControllerDeps) {
       clearTimeout(capTimer);
       capTimer = null;
     }
+    if (recognitionStopTimer) {
+      clearTimeout(recognitionStopTimer);
+      recognitionStopTimer = null;
+    }
   };
 
   const stopStreamTracks = () => {
@@ -120,7 +127,12 @@ export function createVoiceController(deps: VoiceControllerDeps) {
   };
 
   const startAudioRecording = async (fallbackReason?: string) => {
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      starting = false;
       emit({
         mode: 'idle',
         interimText: '',
@@ -129,12 +141,17 @@ export function createVoiceController(deps: VoiceControllerDeps) {
       return;
     }
 
+    starting = true;
+    cancelledDuringStart = false;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (disposed) {
+      if (disposed || cancelledDuringStart) {
         for (const t of stream.getTracks()) t.stop();
+        starting = false;
+        cancelledDuringStart = false;
         return;
       }
+      starting = false;
       mediaStream = stream;
       audioChunks = [];
       const chosenMime = pickAudioMimeType();
@@ -195,6 +212,8 @@ export function createVoiceController(deps: VoiceControllerDeps) {
         }
       }, MAX_CLIP_MS);
     } catch (err) {
+      starting = false;
+      cancelledDuringStart = false;
       stopStreamTracks();
       clearTimers();
       emit({
@@ -209,15 +228,32 @@ export function createVoiceController(deps: VoiceControllerDeps) {
   };
 
   const stop = () => {
-    clearTimers();
+    if (starting) {
+      cancelledDuringStart = true;
+    }
+    if (tickTimer) {
+      clearInterval(tickTimer);
+      tickTimer = null;
+    }
+    if (capTimer) {
+      clearTimeout(capTimer);
+      capTimer = null;
+    }
     if (recognition) {
       const active = recognition;
-      recognition = null;
       try {
         active.stop();
       } catch {
         // ignore stop errors on already-stopped recognition
       }
+      // Keep `recognition` assigned briefly so async trailing final `onresult` flushes are not dropped
+      if (recognitionStopTimer) clearTimeout(recognitionStopTimer);
+      recognitionStopTimer = setTimeout(() => {
+        if (recognition === active) {
+          recognition = null;
+          emit({ mode: 'idle', interimText: '', elapsedMs: 0, remainingWarningSeconds: null });
+        }
+      }, 1500);
       emit({ mode: 'idle', interimText: '', elapsedMs: 0, remainingWarningSeconds: null });
     }
     if (mediaRecorder && mediaRecorder.state === 'recording') {
@@ -228,7 +264,7 @@ export function createVoiceController(deps: VoiceControllerDeps) {
   };
 
   const start = async () => {
-    if (snapshot.mode !== 'idle') {
+    if (starting || snapshot.mode !== 'idle') {
       stop();
       return;
     }
@@ -241,8 +277,10 @@ export function createVoiceController(deps: VoiceControllerDeps) {
       return;
     }
 
-    const baseText = deps.getText();
+    let baseText = deps.getText();
+    let lastEmittedText = baseText;
     const finalSegments = new Map<number, string>();
+    const committedSegments = new Set<number>();
     let fellBack = false;
 
     const instance = new SpeechCtor();
@@ -253,13 +291,26 @@ export function createVoiceController(deps: VoiceControllerDeps) {
 
     instance.onresult = (ev) => {
       if (recognition !== instance) return;
+      const currentText = deps.getText();
+      if (currentText !== lastEmittedText) {
+        // User edited the text manually mid-session — preserve their edit and only append new finals
+        baseText = currentText;
+        lastEmittedText = currentText;
+        for (const k of finalSegments.keys()) {
+          committedSegments.add(k);
+        }
+        finalSegments.clear();
+      }
+
       const interimParts: string[] = [];
       for (let i = 0; i < ev.results.length; i += 1) {
         const res = ev.results[i];
         const transcript = (res?.[0]?.transcript ?? '').trim();
         if (!transcript) continue;
         if (res.isFinal) {
-          finalSegments.set(i, transcript);
+          if (!committedSegments.has(i)) {
+            finalSegments.set(i, transcript);
+          }
         } else {
           interimParts.push(transcript);
         }
@@ -269,7 +320,9 @@ export function createVoiceController(deps: VoiceControllerDeps) {
         .map(([, val]) => val)
         .join(' ');
       if (orderedFinal) {
-        deps.setText(joinTranscript(baseText, orderedFinal));
+        const nextText = joinTranscript(baseText, orderedFinal);
+        lastEmittedText = nextText;
+        deps.setText(nextText);
       }
       emit({ interimText: interimParts.join(' ') });
     };
@@ -285,6 +338,10 @@ export function createVoiceController(deps: VoiceControllerDeps) {
       ) {
         fellBack = true;
         recognition = null;
+        if (recognitionStopTimer) {
+          clearTimeout(recognitionStopTimer);
+          recognitionStopTimer = null;
+        }
         try {
           instance.stop();
         } catch {
@@ -301,6 +358,10 @@ export function createVoiceController(deps: VoiceControllerDeps) {
     instance.onend = () => {
       if (fellBack || recognition !== instance) return;
       recognition = null;
+      if (recognitionStopTimer) {
+        clearTimeout(recognitionStopTimer);
+        recognitionStopTimer = null;
+      }
       emit({ mode: 'idle', interimText: '' });
     };
 
@@ -324,6 +385,16 @@ export function createVoiceController(deps: VoiceControllerDeps) {
 
   const dispose = () => {
     disposed = true;
+    clearTimers();
+    if (recognition) {
+      const active = recognition;
+      recognition = null;
+      try {
+        active.stop();
+      } catch {
+        // ignore
+      }
+    }
     stop();
   };
 

@@ -14,7 +14,7 @@ export interface SettingsSheetProps {
   demoItemCount: number;
   onSaveSettings: (next: AppSettings) => void;
   onClearDemoData: () => Promise<void>;
-  onBackupImported: (provider?: AIProviderId) => Promise<void>;
+  onBackupImported: (provider: AIProviderId | undefined, mode: 'merge' | 'replace') => Promise<void>;
   onClose: () => void;
   onNotify: (message: string) => void;
 }
@@ -37,6 +37,10 @@ export function SettingsSheet({
   const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
   const [confirmReplace, setConfirmReplace] = useState(false);
   const [pendingImportText, setPendingImportText] = useState<string | null>(null);
+
+  useEffect(() => {
+    setProvider(settings.provider);
+  }, [settings.provider]);
 
   useEffect(() => {
     void countUnsyncedAudioDumps().then(setUnsyncedAudioCount);
@@ -73,24 +77,45 @@ export function SettingsSheet({
   };
 
   const handleExport = async () => {
-    const json = await exportBackupJson(provider);
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    const dateStamp = new Date().toISOString().slice(0, 10);
-    anchor.href = url;
-    anchor.download = `sparkbin-backup-${dateStamp}.json`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    document.body.removeChild(anchor);
-    URL.revokeObjectURL(url);
-    onNotify('Backup downloaded (API key excluded)');
+    try {
+      const json = await exportBackupJson(settings.provider);
+      const dateStamp = new Date().toISOString().slice(0, 10);
+      const fileName = `sparkbin-backup-${dateStamp}.json`;
+      const blob = new Blob([json], { type: 'application/json' });
+
+      if (
+        typeof File !== 'undefined' &&
+        typeof navigator !== 'undefined' &&
+        typeof navigator.share === 'function'
+      ) {
+        const file = new File([blob], fileName, { type: 'application/json' });
+        if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+          await navigator.share({ files: [file], title: 'SparkBin Backup' });
+          onNotify('Backup ready to save (API key excluded)');
+          return;
+        }
+      }
+
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = fileName;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      onNotify('Backup downloaded (API key excluded)');
+    } catch (err) {
+      if ((err as Error).name !== 'AbortError') {
+        onNotify('Could not export backup.');
+      }
+    }
   };
 
   const performImport = async (jsonText: string, mode: 'merge' | 'replace') => {
     try {
       const result = await importBackupJson(jsonText, mode);
-      await onBackupImported(result.preferences.provider);
+      await onBackupImported(result.preferences.provider, mode);
       onNotify(
         `Imported ${result.importedDumps} dump${result.importedDumps === 1 ? '' : 's'} & ${result.importedIdeas} card${result.importedIdeas === 1 ? '' : 's'}`,
       );
@@ -105,7 +130,13 @@ export function SettingsSheet({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const text = await file.text();
+    let text: string;
+    try {
+      text = await file.text();
+    } catch {
+      onNotify('Could not read backup file.');
+      return;
+    }
     if (importMode === 'replace') {
       setPendingImportText(text);
       setConfirmReplace(true);
@@ -263,7 +294,9 @@ export function SettingsSheet({
 
           {confirmReplace && pendingImportText && (
             <div className="warning-banner">
-              <p>Replace mode will wipe all existing dumps and cards on this iPhone.</p>
+              <p>
+                Replace mode will wipe all existing dumps, cards, and queued unsynced audio clips on this iPhone.
+              </p>
               <div className="button-row">
                 <button
                   type="button"

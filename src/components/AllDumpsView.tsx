@@ -6,7 +6,10 @@ import type { BinCategory, DumpRecord, ExtractedIdeaDraft, IdeaCardRecord } from
 export interface AllDumpsViewProps {
   dumps: DumpRecord[];
   ideasByDumpId: Record<string, IdeaCardRecord[]>;
+  isSyncing?: boolean;
+  hasRealKey?: boolean;
   onRetrySync: (dumpId: string) => void;
+  onResyncWithRealAi?: (dumpId: string) => void;
   onEditAndResync: (dumpId: string, newRawText: string, mode: 'append' | 'replace') => void;
   onUpdateUnsyncedDump: (dumpId: string, newRawText: string) => void;
   onDeleteDump: (dumpId: string, deleteLinkedCards: boolean) => void;
@@ -25,7 +28,10 @@ const STATUS_LABELS: Record<DumpRecord['status'], string> = {
 export function AllDumpsView({
   dumps,
   ideasByDumpId,
+  isSyncing = false,
+  hasRealKey = false,
   onRetrySync,
+  onResyncWithRealAi,
   onEditAndResync,
   onUpdateUnsyncedDump,
   onDeleteDump,
@@ -125,6 +131,7 @@ export function AllDumpsView({
                     <button
                       type="button"
                       className="btn btn--primary btn--compact"
+                      disabled={isSyncing}
                       onClick={() => onRetrySync(dump.id)}
                     >
                       <RefreshCw size={14} />
@@ -132,9 +139,22 @@ export function AllDumpsView({
                     </button>
                   )}
 
+                  {dump.isDemo && !isUnsyncedOrFailed && hasRealKey && onResyncWithRealAi && (
+                    <button
+                      type="button"
+                      className="btn btn--primary btn--compact"
+                      disabled={isSyncing}
+                      onClick={() => onResyncWithRealAi(dump.id)}
+                    >
+                      <RefreshCw size={14} />
+                      <span>Re-sync with Real AI</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     className="btn btn--secondary btn--compact"
+                    disabled={isSyncing}
                     onClick={() => openEdit(dump)}
                   >
                     <span>{isUnsyncedOrFailed ? 'Edit' : 'Edit & Re-Sync'}</span>

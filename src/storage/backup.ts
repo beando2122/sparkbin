@@ -118,13 +118,18 @@ export async function countUnsyncedAudioDumps(): Promise<number> {
   return dumps.filter((dump) => dump.audioClipIds.length > 0).length;
 }
 
+function parseTimestamp(iso: string): number {
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
 export async function exportBackupJson(provider: AIProviderId): Promise<string> {
   const [dumps, ideas] = await Promise.all([listDumps(), listAllIdeas()]);
   const cleanDumps: DumpRecord[] = dumps.map((dump) => {
     const record: DumpRecord = {
       id: dump.id,
       rawText: dump.rawText,
-      audioClipIds: [...dump.audioClipIds],
+      audioClipIds: [],
       status: dump.status,
       isDemo: dump.isDemo,
       createdAt: dump.createdAt,
@@ -191,7 +196,7 @@ export async function importBackupJson(
     await ideaStore.clear();
     await clipStore.clear();
     for (const dump of dumps) {
-      await dumpStore.put(dump);
+      await dumpStore.put({ ...dump, audioClipIds: [] });
       importedDumps += 1;
     }
     for (const idea of ideas) {
@@ -202,18 +207,17 @@ export async function importBackupJson(
     for (const incoming of dumps) {
       const existing = await dumpStore.get(incoming.id);
       if (!existing) {
-        await dumpStore.put(incoming);
+        await dumpStore.put({ ...incoming, audioClipIds: [] });
         importedDumps += 1;
         continue;
       }
-      const incomingIsNewer = incoming.updatedAt >= existing.updatedAt;
+      const incomingIsNewer = parseTimestamp(incoming.updatedAt) >= parseTimestamp(existing.updatedAt);
       const localClipKeys = await clipStore.index('by-dumpId').getAllKeys(incoming.id);
-      const shouldPreserveLocalAudio =
-        existing.audioClipIds.length > 0 && incoming.audioClipIds.length === 0 && localClipKeys.length > 0;
+      const validLocalClipIds = existing.audioClipIds.filter((id) => localClipKeys.includes(id));
       if (incomingIsNewer) {
         await dumpStore.put({
           ...incoming,
-          audioClipIds: shouldPreserveLocalAudio ? existing.audioClipIds : incoming.audioClipIds,
+          audioClipIds: validLocalClipIds,
         });
         importedDumps += 1;
       }
@@ -221,7 +225,7 @@ export async function importBackupJson(
 
     for (const incoming of ideas) {
       const existing = await ideaStore.get(incoming.id);
-      if (!existing || incoming.updatedAt >= existing.updatedAt) {
+      if (!existing || parseTimestamp(incoming.updatedAt) >= parseTimestamp(existing.updatedAt)) {
         await ideaStore.put(incoming);
         importedIdeas += 1;
       }

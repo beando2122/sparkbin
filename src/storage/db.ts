@@ -53,6 +53,9 @@ export function openBrainDumpDb(): Promise<IDBPDatabase<BrainDumpSchema>> {
           clipStore.createIndex('by-dumpId', 'dumpId');
         }
       },
+    }).catch((err) => {
+      dbPromise = null;
+      throw err;
     });
   }
   return dbPromise;
@@ -183,13 +186,57 @@ export async function updateIdeaCard(
   return next;
 }
 
+export async function commitClipTranscript(
+  dumpId: string,
+  clipId: string,
+  transcript: string,
+): Promise<DumpRecord> {
+  const db = await openBrainDumpDb();
+  const tx = db.transaction(['dumps', 'audioClips'], 'readwrite');
+  const dumpStore = tx.objectStore('dumps');
+  const existing = await dumpStore.get(dumpId);
+  if (!existing) {
+    await tx.done;
+    throw new Error(`Dump not found: ${dumpId}`);
+  }
+  const cleanAdd = transcript.trim();
+  const cleanExisting = existing.rawText.trim();
+  const nextRawText = !cleanAdd
+    ? existing.rawText
+    : !cleanExisting
+      ? cleanAdd
+      : `${cleanExisting} ${cleanAdd}`;
+  const nextDump: DumpRecord = {
+    ...existing,
+    rawText: nextRawText,
+    audioClipIds: existing.audioClipIds.filter((id) => id !== clipId),
+    updatedAt: new Date().toISOString(),
+  };
+  await dumpStore.put(nextDump);
+  await tx.objectStore('audioClips').delete(clipId);
+  await tx.done;
+  return nextDump;
+}
+
 export async function toggleIdeaStep(cardId: string, stepId: string): Promise<IdeaCardRecord> {
-  const existing = await getIdeaCard(cardId);
-  if (!existing) throw new Error(`Idea card not found: ${cardId}`);
+  const db = await openBrainDumpDb();
+  const tx = db.transaction('ideas', 'readwrite');
+  const existing = await tx.store.get(cardId);
+  if (!existing) {
+    await tx.done;
+    throw new Error(`Idea card not found: ${cardId}`);
+  }
   const firstSteps = existing.firstSteps.map((step) =>
     step.id === stepId ? { ...step, done: !step.done } : step,
   ) as IdeaCardRecord['firstSteps'];
-  return updateIdeaCard(cardId, { firstSteps });
+  const next: IdeaCardRecord = {
+    ...existing,
+    firstSteps,
+    updatedAt: new Date().toISOString(),
+  };
+  await tx.store.put(next);
+  await tx.done;
+  return next;
 }
 
 export async function moveIdeaCategory(cardId: string, target: BinCategory): Promise<IdeaCardRecord> {

@@ -8,10 +8,30 @@ const GEMINI_BASE_URL = `https://generativelanguage.googleapis.com/v1beta/models
 
 function extractGeminiText(data: unknown): string {
   const obj = data as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    promptFeedback?: { blockReason?: string };
+    candidates?: Array<{
+      finishReason?: string;
+      content?: { parts?: Array<{ text?: string }> };
+    }>;
   };
-  const parts = obj.candidates?.[0]?.content?.parts ?? [];
-  return parts.map((p) => p.text ?? '').join('').trim();
+  if (obj.promptFeedback?.blockReason) {
+    throw new AIRequestError(`Gemini blocked this request (${obj.promptFeedback.blockReason}).`);
+  }
+  const firstCandidate = obj.candidates?.[0];
+  if (!firstCandidate) {
+    throw new AIRequestError('Gemini returned no candidates — your original dump/audio was kept safe.');
+  }
+  const parts = firstCandidate.content?.parts ?? [];
+  const text = parts.map((p) => p.text ?? '').join('').trim();
+  const reason = firstCandidate.finishReason;
+  if (
+    !text &&
+    reason &&
+    reason !== 'STOP'
+  ) {
+    throw new AIRequestError(`Gemini stopped without output (${reason}).`);
+  }
+  return text;
 }
 
 async function blobToBase64(blob: Blob): Promise<string> {
@@ -103,7 +123,8 @@ export async function analyzeWithGemini(rawText: string, apiKey: string): Promis
 
 export async function transcribeWithGemini(clip: AudioClipRecord, apiKey: string): Promise<string> {
   const base64Data = await blobToBase64(clip.blob);
-  const mimeType = clip.mimeType || clip.blob.type || 'audio/mp4';
+  const rawMime = clip.mimeType || clip.blob.type || 'audio/mp4';
+  const mimeType = rawMime.split(';')[0].trim() || 'audio/mp4';
   return callGemini(
     apiKey,
     {

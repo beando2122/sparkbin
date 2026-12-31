@@ -17,7 +17,7 @@ import {
   updateDump,
   updateIdeaCard,
 } from './storage/db';
-import { isIosSafariBrowser, loadSettings, saveSettings } from './storage/settings';
+import { getActiveApiKey, isIosSafariBrowser, loadSettings, saveSettings } from './storage/settings';
 import {
   createAndSyncDump,
   createManualCardFromDump,
@@ -66,12 +66,28 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    void refreshData();
+    const init = async () => {
+      try {
+        const existingDumps = await listDumps();
+        for (const dump of existingDumps) {
+          if (dump.status === 'syncing') {
+            await updateDump(dump.id, {
+              status: 'failed',
+              errorMessage: 'Sync was interrupted — tap Retry.',
+            });
+          }
+        }
+        await refreshData();
+      } catch {
+        notify('Could not load saved ideas from device storage.');
+      }
+    };
+    void init();
     void navigator.storage?.persist?.();
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
-  }, [refreshData]);
+  }, [notify, refreshData]);
 
   const updateAppSettings = useCallback((next: AppSettings) => {
     saveSettings(next);
@@ -93,6 +109,7 @@ export function App() {
     return map;
   }, [ideas]);
 
+  const hasRealKey = settings.provider !== 'demo' && Boolean(getActiveApiKey(settings));
   const showSafariGuard = isIosSafariBrowser() && !settings.safariContinueDismissed;
 
   const providerLabel =
@@ -127,15 +144,24 @@ export function App() {
     [notify, refreshData],
   );
 
-  const handleCreateAndSync = async (input: { rawText: string; audioClips: StagedAudioClip[] }) => {
+  const handleCreateAndSync = async (input: {
+    rawText: string;
+    audioClips: StagedAudioClip[];
+    onLocalSaved: () => void;
+  }) => {
     setIsSyncing(true);
     try {
       const result = await createAndSyncDump({
         rawText: input.rawText,
         audioClips: input.audioClips,
         settings,
+        onLocalSaved: input.onLocalSaved,
       });
       await handleSyncResult(result);
+    } catch (err) {
+      notify(
+        `Could not save dump locally: ${err instanceof Error ? err.message : 'storage error'}`,
+      );
     } finally {
       setIsSyncing(false);
     }
@@ -146,6 +172,22 @@ export function App() {
     try {
       const result = await retrySyncDump(dumpId, settings);
       await handleSyncResult(result);
+    } catch (err) {
+      notify(`Sync failed: ${err instanceof Error ? err.message : 'storage error'}`);
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleResyncWithRealAi = async (dumpId: string) => {
+    const dump = dumps.find((d) => d.id === dumpId);
+    if (!dump) return;
+    setIsSyncing(true);
+    try {
+      const result = await editAndResyncDump(dumpId, dump.rawText, 'replace', settings);
+      await handleSyncResult(result);
+    } catch (err) {
+      notify(`Re-sync failed: ${err instanceof Error ? err.message : 'storage error'}`);
     } finally {
       setIsSyncing(false);
     }
@@ -162,6 +204,8 @@ export function App() {
       try {
         const result = await retrySyncDump(dumpId, demoSettings);
         await handleSyncResult(result);
+      } catch (err) {
+        notify(`Demo sync failed: ${err instanceof Error ? err.message : 'storage error'}`);
       } finally {
         setIsSyncing(false);
       }
@@ -169,48 +213,81 @@ export function App() {
   };
 
   const handleToggleStep = async (cardId: string, stepId: string) => {
-    await toggleIdeaStep(cardId, stepId);
-    await refreshData();
+    try {
+      await toggleIdeaStep(cardId, stepId);
+      await refreshData();
+    } catch {
+      notify('Could not update step.');
+    }
   };
 
   const handleMoveCategory = async (cardId: string, target: BinCategory) => {
-    await moveIdeaCategory(cardId, target);
-    await refreshData();
-    notify(`Moved to ${target === 'business' ? 'Business' : 'Content'}`);
+    try {
+      await moveIdeaCategory(cardId, target);
+      await refreshData();
+      notify(`Moved to ${target === 'business' ? 'Business' : 'Content'}`);
+    } catch {
+      notify('Could not move card.');
+    }
   };
 
   const handleUpdateCard = async (
     cardId: string,
     patch: { title: string; summary: string; firstSteps: IdeaCardRecord['firstSteps'] },
   ) => {
-    await updateIdeaCard(cardId, patch);
-    await refreshData();
-    notify('Card updated');
+    try {
+      await updateIdeaCard(cardId, patch);
+      await refreshData();
+      notify('Card updated');
+    } catch {
+      notify('Could not save card edits.');
+    }
   };
 
   const handleDeleteCard = async (cardId: string) => {
-    const card = ideas.find((i) => i.id === cardId);
-    await deleteIdeaCard(cardId);
-    await refreshData();
-    if (card) notify('Card deleted', card);
+    try {
+      const card = ideas.find((i) => i.id === cardId);
+      await deleteIdeaCard(cardId);
+      await refreshData();
+      if (card) notify('Card deleted', card);
+    } catch {
+      notify('Could not delete card.');
+    }
   };
 
   const handleUndoDelete = async () => {
     if (!toast?.undoCard) return;
-    await saveIdeaCards([toast.undoCard]);
-    setToast(null);
-    await refreshData();
+    try {
+      await saveIdeaCards([toast.undoCard]);
+      setToast(null);
+      await refreshData();
+    } catch {
+      notify('Could not restore card.');
+    }
   };
 
   const handleClearDemo = async () => {
-    const res = await clearDemoData();
-    await refreshData();
-    notify(`Cleared ${res.deletedDumps} demo dump${res.deletedDumps === 1 ? '' : 's'} & ${res.deletedIdeas} card${res.deletedIdeas === 1 ? '' : 's'}`);
+    try {
+      const res = await clearDemoData();
+      await refreshData();
+      notify(
+        `Cleared ${res.deletedDumps} demo dump${res.deletedDumps === 1 ? '' : 's'} & ${res.deletedIdeas} card${res.deletedIdeas === 1 ? '' : 's'}`,
+      );
+    } catch {
+      notify('Could not clear demo items.');
+    }
   };
 
-  const handleBackupImported = async (provider?: AIProviderId) => {
-    if (provider && provider !== settings.provider) {
-      updateAppSettings({ ...settings, provider });
+  const handleBackupImported = async (
+    importedProvider: AIProviderId | undefined,
+    mode: 'merge' | 'replace',
+  ) => {
+    if (
+      importedProvider &&
+      importedProvider !== settings.provider &&
+      (mode === 'replace' || !hasRealKey)
+    ) {
+      updateAppSettings({ ...settings, provider: importedProvider });
     }
     await refreshData();
   };
@@ -245,13 +322,12 @@ export function App() {
           />
         )}
 
-        {activeTab === 'dump' && (
-          <DumpView
-            isSyncing={isSyncing}
-            providerLabel={providerLabel}
-            onSyncDump={handleCreateAndSync}
-          />
-        )}
+        <DumpView
+          hidden={activeTab !== 'dump'}
+          isSyncing={isSyncing}
+          providerLabel={providerLabel}
+          onSyncDump={handleCreateAndSync}
+        />
 
         {activeTab === 'business' && (
           <BinView
@@ -281,30 +357,42 @@ export function App() {
           <AllDumpsView
             dumps={dumps}
             ideasByDumpId={ideasByDumpId}
+            isSyncing={isSyncing}
+            hasRealKey={hasRealKey}
             onRetrySync={(id) => void handleRetrySync(id)}
+            onResyncWithRealAi={(id) => void handleResyncWithRealAi(id)}
             onEditAndResync={(id, text, mode) => {
               setIsSyncing(true);
               void editAndResyncDump(id, text, mode, settings)
                 .then(handleSyncResult)
+                .catch((err) =>
+                  notify(`Re-sync failed: ${err instanceof Error ? err.message : 'storage error'}`),
+                )
                 .finally(() => setIsSyncing(false));
             }}
             onUpdateUnsyncedDump={(id, text) => {
-              void updateDump(id, { rawText: text.trim() }).then(async () => {
-                await refreshData();
-                notify('Draft updated');
-              });
+              void updateDump(id, { rawText: text.trim() })
+                .then(async () => {
+                  await refreshData();
+                  notify('Draft updated');
+                })
+                .catch(() => notify('Could not save draft.'));
             }}
             onDeleteDump={(id, deleteLinkedCards) => {
-              void deleteDump(id, { deleteLinkedCards }).then(async () => {
-                await refreshData();
-                notify('Dump deleted');
-              });
+              void deleteDump(id, { deleteLinkedCards })
+                .then(async () => {
+                  await refreshData();
+                  notify('Dump deleted');
+                })
+                .catch(() => notify('Could not delete dump.'));
             }}
             onCreateManualCard={(dumpId: string, draft: ExtractedIdeaDraft) => {
-              void createManualCardFromDump(dumpId, draft).then(async () => {
-                await refreshData();
-                notify('Manual card created');
-              });
+              void createManualCardFromDump(dumpId, draft)
+                .then(async () => {
+                  await refreshData();
+                  notify('Manual card created');
+                })
+                .catch(() => notify('Could not create manual card.'));
             }}
             onNotify={notify}
           />

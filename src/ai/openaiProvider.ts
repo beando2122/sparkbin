@@ -63,7 +63,8 @@ export async function transcribeWithOpenAI(clip: AudioClipRecord, apiKey: string
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 90_000);
   try {
-    const ext = clip.mimeType.includes('mp4') ? 'm4a' : 'webm';
+    const effectiveMime = (clip.mimeType || clip.blob.type || '').toLowerCase();
+    const ext = effectiveMime.includes('mp4') ? 'm4a' : 'webm';
     const formData = new FormData();
     formData.append('model', OPENAI_WHISPER_MODEL);
     formData.append('file', clip.blob, `dump-clip.${ext}`);

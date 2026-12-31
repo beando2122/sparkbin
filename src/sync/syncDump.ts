@@ -1,6 +1,6 @@
 import { analyzeDump, MissingApiKeyError, transcribeAudioClip } from '../ai/client';
 import {
-  deleteAudioClip,
+  commitClipTranscript,
   deleteIdeasForDump,
   getAudioClipsForDump,
   getDump,
@@ -32,19 +32,13 @@ export interface SyncResult {
   error?: string;
 }
 
+const inFlightSyncIds = new Set<string>();
+
 function makeId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `${prefix}-${crypto.randomUUID()}`;
   }
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-}
-
-function appendTranscript(existing: string, addition: string): string {
-  const cleanAdd = addition.trim();
-  if (!cleanAdd) return existing;
-  const cleanExisting = existing.trim();
-  if (!cleanExisting) return cleanAdd;
-  return `${cleanExisting} ${cleanAdd}`;
 }
 
 function buildIdeaCard(
@@ -83,6 +77,16 @@ async function runSyncForDump(
     throw new Error(`Dump not found: ${dumpId}`);
   }
 
+  if (inFlightSyncIds.has(dumpId)) {
+    return {
+      dump: initialDump,
+      cards: [],
+      offlineQueued: false,
+      needsApiKey: false,
+      error: 'Sync is already in progress for this dump.',
+    };
+  }
+
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return {
       dump: initialDump,
@@ -101,6 +105,7 @@ async function runSyncForDump(
     };
   }
 
+  inFlightSyncIds.add(dumpId);
   let currentDump = await updateDump(dumpId, {
     status: 'syncing',
     errorMessage: undefined,
@@ -109,14 +114,14 @@ async function runSyncForDump(
   try {
     const clips = await getAudioClipsForDump(dumpId);
     for (const clip of clips) {
+      if (!currentDump.audioClipIds.includes(clip.id)) continue;
       const transcript = await transcribeAudioClip(clip, settings);
-      const nextRawText = appendTranscript(currentDump.rawText, transcript);
-      const nextClipIds = currentDump.audioClipIds.filter((id) => id !== clip.id);
-      currentDump = await updateDump(dumpId, {
-        rawText: nextRawText,
-        audioClipIds: nextClipIds,
-      });
-      await deleteAudioClip(clip.id);
+      if (!transcript.trim() && clip.durationMs >= 1000) {
+        throw new Error(
+          'Transcription returned empty text — your voice clip was kept safe. Please retry.',
+        );
+      }
+      currentDump = await commitClipTranscript(dumpId, clip.id, transcript);
     }
 
     if (!currentDump.rawText.trim()) {
@@ -183,6 +188,8 @@ async function runSyncForDump(
       needsApiKey: false,
       error: message,
     };
+  } finally {
+    inFlightSyncIds.delete(dumpId);
   }
 }
 
@@ -190,6 +197,7 @@ export async function createAndSyncDump(input: {
   rawText: string;
   audioClips?: StagedAudioClip[];
   settings: AppSettings;
+  onLocalSaved?: () => void;
 }): Promise<SyncResult> {
   const now = new Date().toISOString();
   const dumpId = makeId('dump');
@@ -217,6 +225,7 @@ export async function createAndSyncDump(input: {
   for (const clip of audioClipRecords) {
     await saveAudioClip(clip);
   }
+  input.onLocalSaved?.();
 
   return runSyncForDump(dumpId, input.settings, 'append');
 }
