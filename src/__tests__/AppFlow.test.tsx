@@ -87,6 +87,9 @@ describe('SparkBin end-to-end app flow', () => {
 
     await user.click(screen.getByRole('button', { name: /settings/i }));
     const dialog = await screen.findByRole('dialog', { name: /settings/i });
+    expect(
+      within(dialog).getByRole('option', { name: 'Google Gemini (gemini-3.5-flash-lite)' }),
+    ).toBeInTheDocument();
     expect(within(dialog).getByText(/unpaid free tier/i)).toBeInTheDocument();
     expect(within(dialog).getByText(/paid billing/i)).toBeInTheDocument();
     expect(within(dialog).getByText(/openai api/i)).toBeInTheDocument();

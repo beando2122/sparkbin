@@ -64,7 +64,8 @@ describe('AI providers and client', () => {
     expect(ideas[0].title).toBe('Weekend Candle Kit');
 
     const [url, init] = fetchSpy.mock.calls[0];
-    expect(String(url)).toContain(`${GEMINI_MODEL}:generateContent`);
+    expect(GEMINI_MODEL).toBe('gemini-3.5-flash-lite');
+    expect(String(url)).toContain('gemini-3.5-flash-lite:generateContent');
     expect(String(url)).not.toContain('gem-secret');
     expect((init?.headers as Record<string, string>)['x-goog-api-key']).toBe('gem-secret');
     const body = JSON.parse(String(init?.body));
